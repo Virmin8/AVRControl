@@ -3,7 +3,7 @@
 All notable changes to AVR Control. Versions follow
 [semantic versioning](https://semver.org); each heading links to its release.
 
-## [Unreleased]
+## [1.5.0] - 2026-12-18
 
 ### Added
 - **Monitor read interval** (Settings → Monitors, `monitor_refresh_minutes`
@@ -170,6 +170,7 @@ First release.
   left-click on the tray icon opening Settings, and monitors that ignore
   DDC/CI for a few seconds while switching inputs.
 
+[1.5.0]: https://github.com/Virmin8/AVRControl/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Virmin8/AVRControl/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Virmin8/AVRControl/releases/tag/v1.3.0
 [1.2.1]: https://github.com/Virmin8/AVRControl/releases/tag/v1.2.1
