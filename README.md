@@ -50,6 +50,9 @@ hotkeys. It runs in the system tray on Linux (Wayland and X11) and Windows.
 - On KDE Plasma also shows resolution, refresh rate, scale, position,
   rotation, colour depth, HDR, wide colour gamut, adaptive sync and screen
   size, plus brightness and contrast over DDC/CI.
+- The tray tooltip shows each monitor's current input, read every 5 minutes.
+  Settings → Monitors changes the interval or turns the timed read off
+  (`monitor_refresh_minutes` in `[general]`, 0 = off).
 
 ### Status
 - A Status page styled like the receiver's front panel: the current input,

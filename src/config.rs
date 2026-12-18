@@ -74,6 +74,10 @@ pub struct GeneralConfig {
     pub tray_volume: bool,
     /// Look for a new release on GitHub (at launch and every 48 hours).
     pub check_updates: bool,
+    /// How often, in minutes, the monitors' current inputs are read over
+    /// DDC/CI for the tray tooltip. 0 = never on a timer: only at startup,
+    /// after waking and shortly after a shortcut switched them.
+    pub monitor_refresh_minutes: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -324,6 +328,7 @@ impl Default for GeneralConfig {
             volume_osd_external: true,
             tray_volume: true,
             check_updates: true,
+            monitor_refresh_minutes: 5,
         }
     }
 }
@@ -561,6 +566,7 @@ mod tests {
         assert!(!cfg.general.sleep_power_off);
         assert!(cfg.general.tray_volume);
         assert!(cfg.general.volume_osd_external);
+        assert_eq!(cfg.general.monitor_refresh_minutes, 5);
         assert!(!cfg.audio.keep_alive);
         assert!(cfg.audio.pause_in_standby);
         assert_eq!(cfg.shortcuts.len(), 2);

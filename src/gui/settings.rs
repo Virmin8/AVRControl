@@ -2301,6 +2301,28 @@ impl SettingsApp {
         if rescan {
             self.scan_monitors(ui.ctx());
         }
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Read inputs for the tray tooltip every")
+                    .color(theme::TEXT_SECONDARY),
+            )
+            .on_hover_text(
+                "Each read is DDC/CI traffic to every monitor. Off: only at startup, \
+                     after waking and right after a shortcut switches them.",
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.cfg.general.monitor_refresh_minutes)
+                    .range(0..=1440)
+                    .custom_formatter(|v, _| {
+                        if v == 0.0 {
+                            "Off".into()
+                        } else {
+                            format!("{v:.0} min")
+                        }
+                    }),
+            );
+        });
+        ui.add_space(8.0);
         if let Some(Err(e)) = &self.monitor_test.result {
             ui.colored_label(theme::DANGER, format!("Switch failed: {e}"));
         }

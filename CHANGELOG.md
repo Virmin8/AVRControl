@@ -3,6 +3,14 @@
 All notable changes to AVR Control. Versions follow
 [semantic versioning](https://semver.org); each heading links to its release.
 
+## [Unreleased]
+
+### Added
+- **Monitor read interval** (Settings → Monitors, `monitor_refresh_minutes`
+  in `[general]`): how often the tray tooltip reads each monitor's input over
+  DDC/CI. Still 5 minutes by default; Off reads only at startup, after waking
+  and right after a shortcut switches them.
+
 ## [1.4.0] - 2026-10-21
 
 ### Fixed

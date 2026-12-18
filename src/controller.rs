@@ -25,9 +25,6 @@ const STATUS_FRESH: Duration = Duration::from_secs(10);
 /// the last known status for this long instead of reconnecting at once;
 /// the keepalive reconnects in the meantime.
 const STATUS_HOLD: Duration = Duration::from_secs(60);
-/// How often the monitors' inputs are read for the tray tooltip (DDC/CI
-/// traffic), besides shortly after a shortcut switched them.
-const MONITORS_REFRESH: Duration = Duration::from_secs(300);
 /// How long after a monitor switch its input is read again: monitors don't
 /// answer DDC/CI while they switch.
 const MONITORS_SETTLE: Duration = Duration::from_secs(5);
@@ -132,8 +129,10 @@ pub struct Controller {
     /// filled in by a background thread so DDC reads never delay hotkeys.
     tooltip: Arc<Mutex<(String, String)>>,
     monitors_busy: Arc<AtomicBool>,
-    /// When the monitor part of the tooltip is due for a refresh.
-    monitors_due: Instant,
+    /// When the monitor part of the tooltip is due for a refresh. None =
+    /// not until a shortcut switches them or the PC wakes up
+    /// (`monitor_refresh_minutes` = 0).
+    monitors_due: Option<Instant>,
     /// (volume, muted) as last seen here, so the volume indicator only shows
     /// for updates that change them.
     heard: (Option<u8>, Option<bool>),
@@ -173,7 +172,7 @@ impl Controller {
             tooltip_stale: false,
             tooltip: Default::default(),
             monitors_busy: Default::default(),
-            monitors_due: Instant::now(),
+            monitors_due: Some(Instant::now()),
             heard: (None, None),
             half: false,
         };
@@ -444,10 +443,11 @@ impl Controller {
     fn set_receiver_status(&mut self, text: String) {
         self.tooltip.lock().unwrap().0 = text;
         Self::publish(&self.tooltip, &*self.hooks.on_status);
-        if Instant::now() < self.monitors_due || self.monitors_busy.swap(true, Ordering::SeqCst) {
+        let due = self.monitors_due.is_some_and(|t| Instant::now() >= t);
+        if !due || self.monitors_busy.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.monitors_due = Instant::now() + MONITORS_REFRESH;
+        self.monitors_due = self.next_monitor_refresh();
         let tooltip = self.tooltip.clone();
         let hook = self.hooks.on_status.clone();
         let busy = self.monitors_busy.clone();
@@ -457,6 +457,14 @@ impl Controller {
             Self::publish(&tooltip, &*hook);
             busy.store(false, Ordering::SeqCst);
         });
+    }
+
+    /// When the monitors' inputs are next read on the timer, if at all.
+    fn next_monitor_refresh(&self) -> Option<Instant> {
+        match self.cfg.general.monitor_refresh_minutes {
+            0 => None,
+            m => Some(Instant::now() + Duration::from_secs(u64::from(m) * 60)),
+        }
     }
 
     fn status_text(&mut self, status: &ReceiverStatus) -> String {
@@ -513,11 +521,16 @@ impl Controller {
         };
         let receiver_changed = cfg.receiver.host != self.cfg.receiver.host
             || cfg.receiver.port != self.cfg.receiver.port;
+        let refresh_changed =
+            cfg.general.monitor_refresh_minutes != self.cfg.general.monitor_refresh_minutes;
         self.feedback.apply_config(&cfg);
         crate::audio::apply(&cfg.audio);
         (self.hooks.on_reload)(&cfg);
         self.cfg = cfg;
         self.receiver.set_features(&self.cfg.effective_features());
+        if refresh_changed {
+            self.monitors_due = self.next_monitor_refresh();
+        }
         if receiver_changed {
             self.receiver.disconnect();
             self.receiver = self.make_receiver();
@@ -553,7 +566,7 @@ impl Controller {
     /// that's wanted and the receiver isn't in use on another input.
     fn resume(&mut self) {
         self.status_stale = true;
-        self.monitors_due = Instant::now() + MONITORS_SETTLE;
+        self.monitors_due = Some(Instant::now() + MONITORS_SETTLE);
         // Without the startup action, reconnect lazily: waiting here would
         // hold up hotkeys while the network comes back.
         if !self.has_receiver() || !self.cfg.general.wake_startup {
@@ -808,7 +821,7 @@ impl Controller {
         // overlaps with the network round-trips to the receiver.
         let mut targets = targets.to_vec();
         if !targets.is_empty() {
-            self.monitors_due = Instant::now() + MONITORS_SETTLE;
+            self.monitors_due = Some(Instant::now() + MONITORS_SETTLE);
         }
         let starting = self.starting;
         let monitor_job = thread::spawn(move || {
