@@ -3,7 +3,7 @@
 All notable changes to AVR Control. Versions follow
 [semantic versioning](https://semver.org); each heading links to its release.
 
-## Unreleased
+## [1.6.0] - 2026-12-24
 
 ### Fixed
 - **Linux: the audio keep-alive lost the receiver when another app changed
@@ -180,6 +180,7 @@ First release.
   left-click on the tray icon opening Settings, and monitors that ignore
   DDC/CI for a few seconds while switching inputs.
 
+[1.6.0]: https://github.com/Virmin8/AVRControl/releases/tag/v1.6.0
 [1.5.0]: https://github.com/Virmin8/AVRControl/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Virmin8/AVRControl/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Virmin8/AVRControl/releases/tag/v1.3.0
