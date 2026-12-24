@@ -3,6 +3,16 @@
 All notable changes to AVR Control. Versions follow
 [semantic versioning](https://semver.org); each heading links to its release.
 
+## Unreleased
+
+### Fixed
+- **Linux: the audio keep-alive lost the receiver when another app changed
+  the sound card's profile** (e.g. Proton Manager switching HDMI to 5.1 for
+  a game). The output is now the sound card (e.g. "Navi 48 HDMI/DP Audio
+  Controller") rather than one profile's sink ("... Digital Stereo
+  (HDMI 4)"), and the keep-alive follows whichever sink the card has.
+  Configs that name a sink are moved to its card when loaded.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added

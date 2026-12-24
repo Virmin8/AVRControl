@@ -7,8 +7,9 @@
 //! silence, because some drivers and receivers treat all-zero audio as no
 //! audio at all.
 //!
-//! Linux plays through `pacat` (PulseAudio or PipeWire's pulse server),
-//! Windows through WASAPI.
+//! Linux plays through `pacat` (PulseAudio or PipeWire's pulse server) to a
+//! sound card rather than one of its sinks, so it keeps working when another
+//! app switches the card's profile; Windows plays through WASAPI.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -100,6 +101,15 @@ fn reconcile(wanted: &Wanted) {
     });
 }
 
+/// Brings an output id from an older config up to date (Linux: a sink
+/// name becomes its sound card's name).
+pub fn upgrade_device_id(id: &str) -> String {
+    #[cfg(target_os = "linux")]
+    return imp::upgrade_device_id(id);
+    #[cfg(not(target_os = "linux"))]
+    return id.to_string();
+}
+
 /// Audio outputs that can be kept alive.
 pub fn devices() -> anyhow::Result<Vec<Device>> {
     imp::devices()
@@ -130,12 +140,25 @@ mod imp {
 
     use super::{Device, RATE, RETRY, sample, stopped};
 
-    /// How often to check that the chosen sink still exists. PipeWire and
-    /// PulseAudio move a stream to another sink when its own goes away, so
-    /// the stream is restarted once the receiver's sink is back.
-    const SINK_CHECK: Duration = Duration::from_secs(10);
+    /// How often to check that the chosen card's sink is still the one being
+    /// played to. Another app (e.g. Proton Manager switching to HDMI 5.1)
+    /// can change the card's profile, which replaces its sink with one under
+    /// a new name; PipeWire then moves the stream elsewhere, so it is
+    /// restarted on the card's new sink.
+    const SINK_CHECK: Duration = Duration::from_secs(5);
 
-    pub fn devices() -> Result<Vec<Device>> {
+    /// A PulseAudio/PipeWire sink and the sound card it belongs to.
+    struct Sink {
+        name: String,
+        label: String,
+        /// Card name (`device.name`, e.g. `alsa_card.pci-0000_09_00.1`).
+        card: Option<String>,
+        /// Card description, without the profile (e.g. "Navi 48 HDMI/DP
+        /// Audio Controller" rather than "... Digital Stereo (HDMI 4)").
+        card_label: Option<String>,
+    }
+
+    fn sinks() -> Result<Vec<Sink>> {
         let out = Command::new("pactl")
             .args(["-f", "json", "list", "sinks"])
             .stderr(Stdio::null())
@@ -149,22 +172,69 @@ mod imp {
         Ok(sinks
             .iter()
             .filter_map(|s| {
-                let id = s.get("name")?.as_str()?.to_string();
+                let name = s.get("name")?.as_str()?.to_string();
+                let prop = |key: &str| {
+                    s.get("properties")
+                        .and_then(|p| p.get(key))
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string)
+                };
                 let label = s
                     .get("description")
                     .and_then(|d| d.as_str())
                     .filter(|d| !d.is_empty())
-                    .unwrap_or(&id)
+                    .unwrap_or(&name)
                     .to_string();
-                Some(Device { id, label })
+                Some(Sink {
+                    card: prop("device.name"),
+                    card_label: prop("device.description"),
+                    name,
+                    label,
+                })
             })
             .collect())
     }
 
-    /// Whether the sink exists. Unknown (pactl missing or failing) counts as
-    /// yes, so pacat gets to report the real problem.
-    fn sink_exists(name: &str) -> bool {
-        devices().map_or(true, |list| list.iter().any(|d| d.id == name))
+    /// One entry per sound card, so the choice survives profile changes
+    /// (stereo / 5.1 / another HDMI port). Sinks without a card are listed
+    /// by sink name.
+    pub fn devices() -> Result<Vec<Device>> {
+        let mut list: Vec<Device> = Vec::new();
+        for s in sinks()? {
+            let (id, label) = match s.card {
+                Some(card) => (card, s.card_label.unwrap_or(s.label)),
+                None => (s.name, s.label),
+            };
+            if !list.iter().any(|d| d.id == id) {
+                list.push(Device { id, label });
+            }
+        }
+        Ok(list)
+    }
+
+    /// The sink to play to for a configured card (or sink) name: the sink of
+    /// that name, else the card's current sink. None if there is none.
+    fn resolve(device: &str) -> Result<Option<String>> {
+        let list = sinks()?;
+        if let Some(s) = list.iter().find(|s| s.name == device) {
+            return Ok(Some(s.name.clone()));
+        }
+        Ok(list
+            .into_iter()
+            .find(|s| s.card.as_deref() == Some(device))
+            .map(|s| s.name))
+    }
+
+    /// Before 1.6 the config held a sink name such as
+    /// `alsa_output.pci-0000_09_00.1.hdmi-stereo-extra3`, which changes with
+    /// the card's profile; this turns it into the card's name
+    /// (`alsa_card.pci-0000_09_00.1`).
+    pub fn upgrade_device_id(id: &str) -> String {
+        match id.strip_prefix("alsa_output.").and_then(|rest| rest.rsplit_once('.')) {
+            Some((card, _profile)) => format!("alsa_card.{card}"),
+            None => id.to_string(),
+        }
     }
 
     fn spawn_pacat(device: &str) -> std::io::Result<Child> {
@@ -193,14 +263,33 @@ mod imp {
         // A tenth of a second of stereo s16 per write.
         let frames = RATE as usize / 10;
         let mut buf = vec![0u8; frames * 4];
+        let mut warned = false;
         loop {
-            if !device.is_empty() && !sink_exists(device) {
-                if stopped(stop, RETRY) {
-                    return;
+            // Empty: the default output, which pacat follows on its own.
+            let sink = if device.is_empty() {
+                String::new()
+            } else {
+                match resolve(device) {
+                    Ok(Some(sink)) => sink,
+                    Ok(None) => {
+                        if stopped(stop, RETRY) {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        if !warned {
+                            eprintln!("audio keep-alive: {e:#}");
+                            warned = true;
+                        }
+                        if stopped(stop, RETRY * 6) {
+                            return;
+                        }
+                        continue;
+                    }
                 }
-                continue;
-            }
-            let mut child = match spawn_pacat(device) {
+            };
+            let mut child = match spawn_pacat(&sink) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("audio keep-alive: could not run pacat: {e}");
@@ -227,9 +316,10 @@ mod imp {
                 if stopped(stop, Duration::ZERO) {
                     break true;
                 }
-                if !device.is_empty() && checked.elapsed() > SINK_CHECK {
+                if !sink.is_empty() && checked.elapsed() > SINK_CHECK {
                     checked = Instant::now();
-                    if !sink_exists(device) {
+                    // Unknown (pactl failing) keeps playing.
+                    if matches!(resolve(device), Ok(r) if r.as_deref() != Some(sink.as_str())) {
                         break false;
                     }
                 }
@@ -237,7 +327,8 @@ mod imp {
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            if quit || stopped(stop, RETRY) {
+            // Straight on to the card's new sink after a profile change.
+            if quit || stopped(stop, Duration::from_millis(500)) {
                 return;
             }
         }
@@ -390,5 +481,24 @@ mod tests {
         assert_eq!(sample(half), -1);
         assert_eq!(sample(2 * half), 1);
         assert!((0..4 * half).all(|n| sample(n).abs() == 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn old_sink_names_become_cards() {
+        assert_eq!(
+            upgrade_device_id("alsa_output.pci-0000_09_00.1.hdmi-stereo-extra3"),
+            "alsa_card.pci-0000_09_00.1"
+        );
+        assert_eq!(
+            upgrade_device_id("alsa_output.usb-Astro_Gaming_Astro_A50-00.stereo-game"),
+            "alsa_card.usb-Astro_Gaming_Astro_A50-00"
+        );
+        assert_eq!(
+            upgrade_device_id("alsa_card.pci-0000_09_00.1"),
+            "alsa_card.pci-0000_09_00.1"
+        );
+        assert_eq!(upgrade_device_id(""), "");
+        assert_eq!(upgrade_device_id("bluez_output.AA_BB.1"), "bluez_output.AA_BB.1");
     }
 }

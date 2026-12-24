@@ -86,8 +86,9 @@ pub struct AudioConfig {
     /// Play an inaudible signal to the receiver's audio output so the HDMI
     /// audio link stays up (no cut-off start of sounds).
     pub keep_alive: bool,
-    /// Output to keep alive: PulseAudio/PipeWire sink name on Linux, endpoint
-    /// name on Windows. Empty = the default output.
+    /// Output to keep alive: sound card name on Linux (e.g.
+    /// `alsa_card.pci-0000_09_00.1`, whatever its profile; a sink name also
+    /// works), endpoint name on Windows. Empty = the default output.
     pub device: String,
     /// Stop while the receiver is in standby.
     pub pause_in_standby: bool,
@@ -401,7 +402,10 @@ impl Config {
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let mut cfg: Config =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        cfg.audio.device = crate::audio::upgrade_device_id(&cfg.audio.device);
+        Ok(cfg)
     }
 
     pub fn save(&self) -> Result<()> {
